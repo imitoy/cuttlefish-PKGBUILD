@@ -132,6 +132,36 @@ prepare() {
   cat > src/operator/webui/src/environments/version.ts <<-EOF
 export const BUILD_VERSION = "arch-${_pkgver}-${_commit}";
 EOF
+
+  # ----------------------------------------------------------
+  # Bazel: pre-fetch external dependencies
+  # ----------------------------------------------------------
+  cd "${_sourcedir}/base/cvd"
+  echo ":: [prepare] Pre-fetching Bazel dependencies..."
+
+  export HOME="${srcdir}/bazel-home"
+  mkdir -p "${HOME}"
+  export CARGO_BAZEL_TIMEOUT=3600
+
+  # Fetch all external deps (downloads source, does NOT compile)
+  bazel fetch '//cuttlefish/package:cvd' '//cuttlefish/package:defaults' '//cuttlefish/package:metrics' \
+    --spawn_strategy=local 2>&1 | tail -5 || true
+  echo ":: [prepare] Bazel dependencies fetched"
+
+  # ----------------------------------------------------------
+  # Compatibility: libxml2 for Bazel's LLVM toolchain
+  # ----------------------------------------------------------
+  local _toolchain_lib
+  _toolchain_lib="$(find "${srcdir}/bazel-home/.cache/bazel" -path '*/external/toolchains_llvm++llvm+llvm_toolchain_llvm/lib' -type d 2>/dev/null | head -1)" || true
+  if [[ -n "${_toolchain_lib}" ]]; then
+    cp -aL /usr/lib/libxml2.so.16 "${_toolchain_lib}/libxml2.so.2"
+    echo ":: [prepare] Copied libxml2.so.2 to toolchain lib"
+  else
+    echo ":: [prepare] WARNING: Toolchain lib dir not found, ld.lld may fail"
+  fi
+
+  # Shutdown Bazel server so fresh analysis picks up changes
+  bazel shutdown 2>/dev/null || true
 }
 
 build() {
@@ -146,11 +176,8 @@ build() {
   cd base/cvd
   echo ":: Building cuttlefish base packages with Bazel..."
 
-  # Bazel respects HOME for its output_base
   export HOME="${srcdir}/bazel-home"
   mkdir -p "${HOME}"
-
-  # Increase cargo-bazel timeout for Rust crate resolution (default 600s too low)
   export CARGO_BAZEL_TIMEOUT=3600
 
   local _bazel_args=(
@@ -164,28 +191,10 @@ build() {
     --per_file_copt='.*mesa.*@-DHAVE_THRD_CREATE'
   )
 
-  # Bazel disk cache (optional, for incremental builds)
   if [[ -n "${BAZEL_DISK_CACHE_DIR:-}" ]]; then
     _bazel_args+=( "--disk_cache=${BAZEL_DISK_CACHE_DIR}" )
   fi
 
-  # Build compilation_mode helper first (downloads toolchains)
-  echo ":: [1/4] Building compilation mode helper..."
-  bazel build //:build_compilation_mode_txt "${_bazel_args[@]}" >/dev/null 2>&1 || true
-
-  # Compatibility: Bazel's LLVM toolchain ld.lld needs libxml2.so.2 (Arch has .so.16)
-  # Copy into the toolchain's own lib/ directory (has RPATH pointing there)
-  local _toolchain_lib
-  _toolchain_lib="$(find "${srcdir}/bazel-home/.cache/bazel" -path '*/external/toolchains_llvm++llvm+llvm_toolchain_llvm/lib' -type d 2>/dev/null | head -1)" || true
-  if [[ -n "${_toolchain_lib}" ]]; then
-    cp -aL /usr/lib/libxml2.so.16 "${_toolchain_lib}/libxml2.so.2"
-    echo ":: Copied libxml2.so.2 to toolchain lib (${_toolchain_lib})"
-  else
-    echo ":: WARNING: Toolchain lib dir not found, ld.lld may fail"
-  fi
-
-  # Build the three package targets
-  echo ":: [3/4] Building cuttlefish packages (main)..."
   bazel build "${_bazel_args[@]}"
 
   # ----------------------------------------------------------
