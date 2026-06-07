@@ -1,0 +1,97 @@
+# Android Cuttlefish post-installation script (Arch Linux)
+# Handles: group creation, setcap, module loading, /var/empty
+
+post_install() {
+  # Create cvdnetwork group
+  if ! getent group cvdnetwork >/dev/null 2>&1; then
+    groupadd --system cvdnetwork
+    echo ":: Created system group: cvdnetwork"
+  fi
+
+  # Create httpcvd user (for host_orchestrator)
+  if ! getent passwd httpcvd >/dev/null 2>&1; then
+    useradd --system --no-create-home --groups cvdnetwork httpcvd
+    echo ":: Created system user: httpcvd"
+  fi
+
+  # Create _cutf-operator user (for operator)
+  if ! getent passwd _cutf-operator >/dev/null 2>&1; then
+    useradd --system --no-create-home --groups cvdnetwork _cutf-operator
+    echo ":: Created system user: _cutf-operator"
+  fi
+
+  # Ensure /var/empty exists as a directory
+  if [[ -L /var/empty ]]; then
+    unlink /var/empty
+  fi
+  if [[ -f /var/empty ]]; then
+    rm -f /var/empty
+  fi
+  mkdir -p /var/empty
+
+  # Set capabilities on cvdalloc and cvd_refresh_groups
+  local _cuttlefish_bin="/usr/lib/cuttlefish-common/bin"
+  if [[ -f "${_cuttlefish_bin}/cvdalloc" ]]; then
+    setcap cap_net_admin,cap_net_bind_service,cap_net_raw=+ep "${_cuttlefish_bin}/cvdalloc" 2>/dev/null || true
+  fi
+  if [[ -f "${_cuttlefish_bin}/cvd_refresh_groups" ]]; then
+    setcap cap_setgid=+ep "${_cuttlefish_bin}/cvd_refresh_groups" 2>/dev/null || true
+  fi
+
+  # Load kernel modules
+  local _modfile="/etc/modules-load.d/cuttlefish-common.conf"
+  if [[ -f "${_modfile}" ]]; then
+    while IFS= read -r module || [[ -n "${module}" ]]; do
+      case "${module}" in
+        ''|\#*) continue ;;
+      esac
+      modprobe "${module}" 2>/dev/null || true
+    done < "${_modfile}"
+  fi
+
+  # Add users to cvdnetwork if this is a desktop install
+  echo ""
+  echo "============================================"
+  echo " Cuttlefish installation complete!"
+  echo ""
+  echo " To use cuttlefish as a regular user, add"
+  echo " yourself to the cvdnetwork group:"
+  echo ""
+  echo "   sudo usermod -aG cvdnetwork \$USER"
+  echo ""
+  echo " Then enable and start services (optional):"
+  echo ""
+  echo "   sudo systemctl enable cuttlefish-host-resources"
+  echo "   sudo systemctl start cuttlefish-host-resources"
+  echo ""
+  echo " ===== WebRTC / Operator services ===== "
+  echo "   sudo systemctl enable cuttlefish-operator"
+  echo "   sudo systemctl start cuttlefish-operator"
+  echo ""
+  echo " ===== Host Orchestrator (requires nginx) ===== "
+  echo "   sudo systemctl enable cuttlefish-host_orchestrator"
+  echo "   sudo systemctl start cuttlefish-host_orchestrator"
+  echo "============================================"
+}
+
+post_upgrade() {
+  post_install
+}
+
+pre_remove() {
+  # Stop services if running
+  systemctl stop cuttlefish-host-resources 2>/dev/null || true
+  systemctl stop cuttlefish-operator 2>/dev/null || true
+  systemctl stop cuttlefish-host_orchestrator 2>/dev/null || true
+}
+
+post_remove() {
+  # Clean up groups (only if no other packages use them)
+  if getent passwd httpcvd >/dev/null 2>&1; then
+    userdel httpcvd 2>/dev/null || true
+  fi
+  if getent passwd _cutf-operator >/dev/null 2>&1; then
+    userdel _cutf-operator 2>/dev/null || true
+  fi
+  # Leave cvdnetwork group - other users might depend on it
+}
